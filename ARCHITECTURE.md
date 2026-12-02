@@ -191,35 +191,52 @@ layout.
   - **Later cycles:** data that arrived between cycles goes right before the
     next cycle's first byte, which is before the boundary that renders it. The
     response is therefore in the DOM before React reveals and hydrates that
-    boundary. Data that arrives during a cycle goes at the cycle's end.
+    boundary. A response can't arrive in the middle of a cycle: the server
+    hands it to the injector in the same callback that resolves the query, so
+    the boundary waiting for it renders later, and React writes each cycle
+    synchronously.
 - **[found]** When the shell _is_ the whole document (no pending boundaries,
   e.g. a 404 profile), the first flush already ends with `</body></html>`.
   Appending data there put scripts after `</html>`. The injector always holds
   back the last 14 bytes of a cycle, so at a flush point the data can still
   go before `</body></html>`.
-- **[found] Backpressure.** The first version buffered React's bytes and
-  pushed them only at flush points. Transform's backpressure check skips any
-  write that produced no output, so React was never told to pause: a reader
-  that stopped reading still had the whole page (1.54 MB in the test)
-  written into memory. Passing React's bytes through restores the native
+- **[found] Backpressure.** Buffering React's bytes and pushing them only
+  at flush points defeats backpressure. Transform's backpressure check skips
+  any write that produced no output, so React is never told to pause: a
+  reader that stops reading still gets the whole page (1.54 MB in the test)
+  written into memory. Passing React's bytes through keeps the native
   mechanism: `write()` returns `false`, React pauses at the next boundary and
   resumes on `'drain'`. `ssr/backpressure.test.ts` renders 300 boundaries
   into a stalled reader and asserts React stops early, then that the full
   page arrives once the reader catches up. The compression stream already
   propagated backpressure, because it pushes before acknowledging; a test
   covers it too.
+- **[found] Flush points under backpressure.** React calls
+  `destination.flush()` synchronously at the end of a cycle, also when it
+  stopped because `write()` returned `false`. By then the tail of the cycle
+  can still sit in the Writable queue behind a slow reader. Closing the cycle
+  at that call would make the next queued chunk count as the start of a new
+  cycle, and data arriving meanwhile would go in front of it: in the middle
+  of the previous boundary, possibly mid-tag. So `flush()` writes an empty
+  marker buffer behind React's bytes, and the cycle ends when `_transform`
+  reaches it. `ssr/backpressure.test.ts` pushes responses into the stalled
+  render and asserts each lands at an offset where React called `flush()`;
+  `ssr/inject.test.ts` fuzzes random write cuts, response timing and reader
+  stalls over 300 seeds.
 - Escaping: `<` becomes `\u003c` (still valid JSON), and U+2028/2029 are
   escaped. The mock data contains `</script><b>` to prove this works.
 
 ### Wire format
 
 ```html
-<script type="application/json" data-rr="ProfileTimelineQuery:{&quot;screenName&quot;:&quot;ada&quot;}">{"data":…}</script>
+<script type="application/json" data-rr="ProfileTimelineQuery:3f9c…:{&quot;screenName&quot;:&quot;ada&quot;}">{"data":…}</script>
 <script>__rr.p()</script>
 ```
 
-- The response key is `operationName + stable-stringified variables`, the same
-  on both sides.
+- The response key is `operationName + persisted query id + stable-stringified
+  variables`, the same on both sides. The id hashes the query text, so a
+  response is only replayed into the query text it was fetched for; one that
+  doesn't parse sends the query to the API instead of leaving it waiting.
 - `__rr.p()` is a ~300-byte inline registry in `<head>`. It moves the text into
   a Map, removes both script nodes (React never sees them during hydration),
   and wakes anyone waiting on that key.
@@ -500,14 +517,17 @@ counters, which shows that requests are spread across worker threads.
   forwards it, marked as a stand-in. `withTimeout()` went away: the client
   uses `AbortSignal.timeout`, which also aborts the request.
 - **[inferred] HTML compression without breaking streaming.** A compressor
-  buffers until it has enough input, which would hold back the shell. The
-  body stream writes one chunk per React flush (the injector only emits at
-  flush points), so `@x-ssr/server` flushes br/gzip after every chunk. Brotli
-  runs at quality 4, because the default 11 is too slow for on-the-fly use.
-  Measured on `/ada`:
-  - 32.5 KB became 2.8 KB on the wire (91% smaller);
-  - the shell still decodes at about 206 ms and the timeline at about 646 ms,
-    as without compression;
+  buffers until it has enough input, which would hold back the shell. So
+  `@x-ssr/server` flushes br/gzip whenever it has caught up with its input.
+  React's bytes pass through the injector as written, a cycle arriving as a
+  burst of views of up to 4 KB; while more of the burst is already queued the
+  flush is skipped, so a cycle costs one flush. Compared with flushing every
+  view, on `/ada`: 5 packets rather than 13 with br, gzip 3.8 KB rather than
+  5.6 KB, same timing. Brotli runs at quality 4, because the default 11 is too slow for
+  on-the-fly use. Measured on `/ada`:
+  - 32.7 KB became 2.9 KB on the wire (91% smaller);
+  - the shell still decodes at about 150 ms and the timeline at about 610 ms
+    (default mock latencies, local, single request), as without compression;
   - browser check D1 (shell hydrated before the document finishes) passes
     under br in Chromium.
 
@@ -600,11 +620,11 @@ counters, which shows that requests are spread across worker threads.
     cost of one reply. Measured at about 0.8 KB, a 500-reply thread
     projects to roughly 0.4 MB. A regression of 5 KB inline markup per post
     fails the test.
-- **[found]** The first version of the guard counted bytes with a `'data'`
-  listener. That switches the stream to flowing mode, and Fastify starts
-  reading only after its async `onSend` hooks, so every byte emitted before
-  then was lost: a consumer arriving 20 ms late got an empty body. Counting
-  in a `Transform` fixed it; a test covers the late consumer.
+- **[found]** Counting bytes with a `'data'` listener loses them. The
+  listener switches the stream to flowing mode, and Fastify starts reading
+  only after its async `onSend` hooks, so every byte emitted before then is
+  lost: a consumer arriving 20 ms late gets an empty body. The guard counts
+  in a `Transform`; a test covers the late consumer.
 - `scripts/watt-stall-check.mjs` now runs in CI: Watt must replace a worker
   whose event loop is blocked, while the other workers keep serving.
 

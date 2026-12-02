@@ -205,9 +205,10 @@ Remaining `biome-ignore` comments say why each exception is intentional.
   and leaves the text out of the client bundle. `/i/api/graphql` accepts only
   `{ id, variables }` and answers 400 to query text or unknown ids.
 - **Compression:** HTML is sent as br or gzip, negotiated from
-  `Accept-Encoding`. The compressor is flushed after every React flush, so
-  streaming survives. The `/ada` page went from 32.5 KB to 2.8 KB on the wire,
-  with the shell still arriving first.
+  `Accept-Encoding`. The compressor is flushed whenever it has caught up with
+  its input (once per React write burst), so streaming survives. The `/ada`
+  page went from 32.7 KB to 2.9 KB on the wire, with the shell still arriving
+  first.
 - **Client events:** degradation only the browser sees is sent with
   `sendBeacon` to `POST /i/api/client-events`: a server boundary recovered
   in the browser, a section or page error, a failed navigation. The payload

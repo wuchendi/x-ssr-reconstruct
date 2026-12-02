@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { brotliDecompressSync, createBrotliDecompress, createGunzip, gunzipSync } from 'node:zlib'
+import { brotliDecompressSync, constants, createBrotliDecompress, createGunzip, gunzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import { createFlushingCompressor, negotiateEncoding } from './compress.ts'
 
@@ -35,8 +35,8 @@ describe('createFlushingCompressor', () => {
     )
   })
 
-  // Streaming must survive compression: each written chunk (a React flush)
-  // is decodable before the stream ends.
+  // Streaming must survive compression: once the writer pauses, everything
+  // written so far is decodable before the stream ends.
   it.each([
     ['br', createBrotliDecompress],
     ['gzip', createGunzip],
@@ -48,6 +48,28 @@ describe('createFlushingCompressor', () => {
     z.write('<!DOCTYPE html><body>shell')
     await expect(firstText).resolves.toBe('<!DOCTYPE html><body>shell')
     z.end('</body></html>')
+  })
+})
+
+describe('createFlushingCompressor flushing', () => {
+  // React writes a whole cycle in one go, in views of up to 4 KB. Flushing the
+  // compressor after each of them costs ratio and packets for nothing: only
+  // the end of the burst has to reach the browser right away.
+  // Decode what has arrived so far, without the end of the stream.
+  it.each([
+    ['br', (b: Buffer) => brotliDecompressSync(b, { finishFlush: constants.BROTLI_OPERATION_FLUSH })],
+    ['gzip', (b: Buffer) => gunzipSync(b, { finishFlush: constants.Z_SYNC_FLUSH })],
+  ] as const)('%s: flushes a burst of writes once, at its end', async (encoding, decodeSoFar) => {
+    const z = createFlushingCompressor(encoding)
+    const out: Buffer[] = []
+    z.on('data', (d: Buffer) => out.push(d))
+    const html = Array.from({ length: 50 }, (_, i) => `<article><p>post ${i}</p></article>`)
+    for (const part of html) z.write(part)
+    await new Promise((r) => setTimeout(r, 50))
+    const pending = out.length
+    expect(decodeSoFar(Buffer.concat(out)).toString()).toBe(html.join(''))
+    expect(pending).toBeLessThan(5)
+    z.end()
   })
 })
 

@@ -1,8 +1,10 @@
 // HTML compression that keeps streaming intact. A plain compressor buffers
 // until it has enough input, which would hold back the shell and every
-// Suspense boundary. The body stream writes exactly one chunk per React
-// flush (see the web app's ResponseInjector), so the compressor is flushed
-// after every chunk: each reaches the browser as soon as React produced it.
+// Suspense boundary. So the compressor is flushed whenever it has caught up
+// with its input: everything written reaches the browser as soon as it was
+// produced. React writes a cycle as a burst of up to 4 KB views; while more
+// of the burst is already queued, flushing is skipped, so a cycle costs one
+// flush rather than one per view.
 import type { TransformCallback } from 'node:stream'
 import { Transform } from 'node:stream'
 import type { BrotliCompress, Gzip } from 'node:zlib'
@@ -36,6 +38,11 @@ class FlushingCompressor extends Transform {
   }
 
   override _transform(chunk: Buffer, _enc: BufferEncoding, cb: TransformCallback) {
+    // writableLength counts this chunk plus any queued behind it.
+    if (this.writableLength > chunk.length) {
+      this.#z.write(chunk, () => cb())
+      return
+    }
     this.#z.write(chunk)
     this.#z.flush(() => cb())
   }

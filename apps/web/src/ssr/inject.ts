@@ -4,17 +4,25 @@ import { Transform } from 'node:stream'
 // Sits between React's Fizz writer and the socket.
 //
 // React writes in fixed-size views, so a single write() can end mid-tag. The
-// only safe places to splice our own HTML are the points where React calls
-// destination.flush(): the end of each flush cycle (the shell, each completed
-// Suspense boundary, and the final </body></html>).
+// only safe places to splice our own HTML are the cycle boundaries, where
+// React calls destination.flush(): after the shell, each completed Suspense
+// boundary, and the final </body></html>. Data goes in at two of them: at the
+// start of the next cycle (responses that arrived between cycles, ahead of
+// the boundary that renders them) or, when the document is complete, before
+// </body></html>.
 //
 // React's own bytes pass straight through as they arrive. That keeps
 // Transform's backpressure intact: when the reader falls behind, write()
 // returns false and React pauses until 'drain', instead of us buffering the
-// whole page for a slow client. Only our data scripts wait for a flush point.
-// The last bytes of a cycle are held back, so that at the final flush the
-// data can still go before </body></html>.
+// whole page for a slow client. The last bytes are held back, so that at the
+// final flush the data can still go before </body></html>.
+//
+// React calls flush() synchronously at the end of a cycle, even when its
+// writes are still queued behind a slow reader. So flush() only enqueues a
+// marker behind them; the cycle ends when _transform reaches it.
 const DOC_END = Buffer.from('</body></html>')
+// Identity marks it; React never writes an empty chunk.
+const FLUSH_POINT = Buffer.alloc(0)
 
 export class ResponseInjector extends Transform {
   #data: string[] = []
@@ -43,6 +51,11 @@ export class ResponseInjector extends Transform {
   }
 
   override _transform(chunk: Buffer, _enc: BufferEncoding, cb: TransformCallback) {
+    if (chunk === FLUSH_POINT) {
+      this.#endCycle()
+      cb()
+      return
+    }
     if (!this.#inCycle) {
       this.#inCycle = true
       // A new cycle starts right after a flush point: responses that arrived
@@ -62,6 +75,10 @@ export class ResponseInjector extends Transform {
 
   // Called by React (react-dom/server: flushBuffered -> destination.flush()).
   flush() {
+    if (!this.writableEnded && !this.destroyed) this.write(FLUSH_POINT)
+  }
+
+  #endCycle() {
     this.#inCycle = false
     this.#shellSent = true
     const tail = this.#tail
@@ -78,7 +95,7 @@ export class ResponseInjector extends Transform {
   }
 
   override _flush(cb: TransformCallback) {
-    this.flush()
+    this.#endCycle()
     cb()
   }
 }
