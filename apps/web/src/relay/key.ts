@@ -1,9 +1,11 @@
 import type { RequestParameters, Variables } from 'relay-runtime'
 
 // Server and browser must derive the same key for the same operation, or the
-// browser can't find the response the server already fetched.
+// browser can't find the response the server already fetched. The persisted
+// query id hashes the query text, so a response is only replayed into the
+// query it was fetched for; the name keeps the key readable.
 export function requestKey(params: RequestParameters, variables: Variables): string {
-  return `${params.name}:${stableStringify(variables)}`
+  return `${params.name}:${params.id ?? ''}:${stableStringify(variables)}`
 }
 
 function stableStringify(value: unknown): string {

@@ -5,7 +5,7 @@ import { createReplayFetch } from './replay-network.ts'
 
 const params = { id: 'op1', name: 'ProfileTimelineQuery' } as RequestParameters
 const vars = { screenName: 'ada' }
-const KEY = 'ProfileTimelineQuery:{"screenName":"ada"}'
+const KEY = 'ProfileTimelineQuery:op1:{"screenName":"ada"}'
 const RESPONSE: GraphQLResponse = { data: { ok: true } }
 
 function source(
@@ -127,5 +127,21 @@ describe('createReplayFetch', () => {
     await vi.waitFor(() =>
       expect(events).toEqual([{ error: expect.stringMatching(/ProfileTimelineQuery failed: boom/) }]),
     )
+  })
+
+  // Streamed text that doesn't parse must not leave the query hanging: the
+  // wait callback runs outside Observable.create, where a throw reaches no sink.
+  it('asks the API when the streamed text arriving later is not valid JSON', async () => {
+    const src = source()
+    const api = vi.fn().mockResolvedValue(RESPONSE)
+    const { events } = run(createReplayFetch({ source: src, api, timeoutMs: 1000 }))
+    src.arrive(KEY, '{"data":')
+    await vi.waitFor(() => expect(events).toEqual([{ next: RESPONSE }, { complete: true }]))
+  })
+
+  it('asks the API when the streamed text already there is not valid JSON', async () => {
+    const api = vi.fn().mockResolvedValue(RESPONSE)
+    const { events } = run(createReplayFetch({ source: source({ [KEY]: '{"data":' }), api, timeoutMs: 1000 }))
+    await vi.waitFor(() => expect(events).toEqual([{ next: RESPONSE }, { complete: true }]))
   })
 })

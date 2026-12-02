@@ -45,10 +45,20 @@ export function createReplayFetch(opts: { source: ReplaySource; api: ApiCall; ti
           sink.error(err as Error)
         }
       }
+      // False when the stream has nothing for this key (yet).
       const replay = () => {
         const text = source.take(key)
         if (text === undefined) return false
-        deliver(JSON.parse(text))
+        let response: GraphQLResponse
+        try {
+          response = JSON.parse(text)
+        } catch {
+          // Taken from the registry already: it won't arrive again.
+          console.warn(`[relay] ${params.name}: streamed response is not valid JSON`)
+          fromApi()
+          return true
+        }
+        deliver(response)
         return true
       }
       const fromApi = () => {
