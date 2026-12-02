@@ -11,8 +11,8 @@ describe.skipIf(!existsSync(manifestPath))('client bundle', () => {
   const keyOf = (prefix: string) => Object.keys(manifest).find((k) => k.startsWith(`_${prefix}-`))!
   const read = (file: string) => readFileSync(new URL(file, dist), 'utf8')
 
-  // Regression: entry modules captured into a shared group made every entry
-  // run both boot(false) and boot(true) on the same document.
+  // An entry module captured into a shared group makes every entry run both
+  // boot(false) and boot(true) on the same document.
   it('each entry runs only its own boot()', () => {
     const loggedOut = read(manifest['src/entries/logged-out.tsx'].file)
     const signedIn = read(manifest['src/entries/signed-in.tsx'].file)
@@ -22,8 +22,8 @@ describe.skipIf(!existsSync(manifestPath))('client bundle', () => {
     expect(signedIn).not.toMatch(/\(!1\)/)
   })
 
-  // Regression: the chunk naming lazy pages imported app code, which imported
-  // it back: a startup chunk cycle that crashed at runtime.
+  // If the chunk naming lazy pages imports app code, which imports it back,
+  // the startup chunks form a cycle that crashes at runtime.
   it('startup-names does not import app code', () => {
     const names = manifest[keyOf('startup-names')]
     expect(names.imports ?? []).not.toContain(keyOf('startup-app'))

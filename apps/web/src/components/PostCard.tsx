@@ -74,8 +74,8 @@ export function PostCard({ post }: { post: PostCard_post$key }) {
   )
 }
 
-// Every post used to inline seven full SVG icons (~2 KB). Now each <use>
-// points at one hidden sprite in the page.
+// Each <use> points at one hidden sprite in the page, rather than every post
+// inlining seven full SVG icons (~2 KB).
 function ActionBar() {
   return (
     <div className="actions">

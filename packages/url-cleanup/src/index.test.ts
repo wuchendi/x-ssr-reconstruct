@@ -24,7 +24,7 @@ describe('cleanPath', () => {
     expect(cleanPath('/%E0%A4%A.')).toBeNull()
   })
 
-  // Regression: the 301 used to target the decoded path unchecked.
+  // The 301 targets the decoded path, which must not leave the origin.
   it.each(['//evil.com.', '/%2Fevil.com.', '/\\evil.com.', '/%5Cevil.com.'])(
     'does not redirect off-origin: %s',
     (input) => {

@@ -38,8 +38,8 @@ describe('requestPath', () => {
     expect(requestPath('/ada?lang=ja')).toEqual({ pathname: '/ada', search: '?lang=ja' })
   })
 
-  // Regression: new URL('//evil.com.', base) is protocol-relative, so the
-  // path became "/" and the home page rendered with 200.
+  // new URL('//evil.com.', base) is protocol-relative: the path would become
+  // "/" and the home page would render with 200.
   it('keeps a leading double slash as part of the path', () => {
     expect(requestPath('//evil.com.')).toEqual({ pathname: '//evil.com.', search: '' })
     expect(matchRoute(requestPath('//evil.com.').pathname, false)).toBeNull()
